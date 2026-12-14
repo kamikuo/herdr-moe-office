@@ -3,20 +3,23 @@
 // to use a drawn image instead, save it with the same aspect ratio and change its `src`.
 // Boards, screens and signs whose content changes are drawn here with divs.
 import { div, svg, image } from "gpui-kit";
-import { run } from "herdr";
-import { dollSprite, BOX, PERSON } from "./doll.js";
-import { t } from "./i18n.js";
 
 // Themes: the same pieces drawn in other colours (scene/<theme>/, made by scene_art.py),
 // and the colours of the wall, wainscot and floor that aren't pictures.
 export const THEMES = {
   pastel: { wall: "#fdf0f3", wain: "#d9f2ea", wainStripe: "#c6eadd", rail: "#fffaf3", floor: "#f2d2ad", base: "#e9c39b", ink: "#7a6178", lace: false, pins: ["#f28daa", "#79c9ad"],
-    calendar: { head: "#ffffff", day: "#7a6178", week: "#f28daa" } },
+    calendar: { head: "#ffffff", day: "#7a6178", week: "#f28daa" },
+    remoteMat: { bg: "#e6dcfa77", border: "#b9a4e6" },
+    callBg: { working: "#e8f2ff", blocked: "#ffedf1", done: "#e6f8f1", idle: "#ece6f8" } },
   gothic: { wall: "#241b2d", wain: "#1b1422", wainStripe: "#251c2e", rail: "#56406a", floor: "#2c2236", base: "#120b16", ink: "#160e1a", lace: true, pins: ["#c4506f", "#e4dfeb"], night: 0.5,
     calendar: { head: "#ece4f2", day: "#2c2036", week: "#8c3d5e" },
-    board: { bg: "#2c2036", border: "#8c3d5e", text: "#e4dfeb" } },
+    board: { bg: "#2c2036", border: "#8c3d5e", text: "#e4dfeb" },
+    remoteMat: { bg: "#45325a77", border: "#8c3d5e" },
+    callBg: { working: "#c8d4e8", blocked: "#e2c6cf", done: "#c5ded5", idle: "#cfc5df" } },
   jirai: { wall: "#fff0f5", wain: "#f9d3df", wainStripe: "#f4c2d1", rail: "#2a1f29", floor: "#fbe1ea", base: "#2a1f29", ink: "#3b2433", lace: true, pins: ["#f06b97", "#3b2433"],
-    calendar: { head: "#ffc9da", day: "#3b2433", week: "#f06b97" } },
+    calendar: { head: "#ffc9da", day: "#3b2433", week: "#f06b97" },
+    remoteMat: { bg: "#ffc9da55", border: "#f06b97" },
+    callBg: { working: "#e8f1ff", blocked: "#ffe6ee", done: "#e6f7ef", idle: "#f7e6ef" } },
 };
 let DIR = "mods/moe-office/scene/pastel/";
 let theme = THEMES.pastel;
@@ -24,6 +27,7 @@ export const ART = {
   desk: { src: "desk.svg", w: 32, h: 14 },
   lamp: { src: "lamp.svg", w: 5, h: 9 },
   monitor: { src: "monitor.svg", w: 14, h: 13 },
+  cart: { src: "cart.svg", w: 18, h: 24 },
   chair: { src: "chair.svg", w: 12, h: 20 },
   couch: { src: "couch.svg", w: 36, h: 17 },
   cooler: { src: "cooler.svg", w: 11, h: 25 },
@@ -67,6 +71,9 @@ export const ART = {
 export const SLOT = 38;
 export const DESK = { x: 10, top: 12, chair: 2, monitor: 21, lamp: 34, set: 31,
   screen: [21 + 1.6, 1.6, 10.8, 7.4] /* x, y from the monitor's top, w, h */ };
+// Remote telepresence cart slot: CART_SLOT wide; the 18 x 24 cart sits centred at x 1.
+export const CART_SLOT = 20;
+export const CART = { x: 1, h: 24, screen: [1 + 1.6, 3.2, 14.8, 12.6] /* x, y from cart top, w, h */ };
 export const COUNTER_TOP = 11;
 export const CAT_W = 14;
 
@@ -195,35 +202,14 @@ export function board(x, y, U, rows) {
         .child(div().flex_1().text_color(b.text).child(label)).child(div().text_color(color).child(String(n)))));
 }
 
-// A face in a frame: the doll's head and shoulders.
-function headshot(address, w, h, U) {
-  const p = U * 1.25;
-  return div().relative().w(w).h(h).overflow_hidden().rounded(U).bg("#e6dcfa")
-    .child(div().absolute().left(w / 2 - 8 * p).top(h * 0.08 - 2 * p).w(PERSON * p).h(BOX * p).child(dollSprite(address, "idle", 1, p)));
+// Soft floor mat marking the remote telepresence parking zone.
+export function remoteMat(x, top, w, h, U) {
+  const m = theme.remoteMat;
+  return div().absolute().left(x).top(top).w(w).h(h).rounded(3 * U).bg(m.bg).border_2().border_color(m.border);
 }
 
-// The video call with everyone working from another machine. Click a tile to go there.
-export function videoWall(x, y, U, remotes) {
-  const ring = { working: "#7fb6ff", blocked: "#ff8a9a", done: "#79c9ad", idle: "#cbb8f0" };
-  const ts = 13 * U; // a tile's size (not `t`: that's the translator)
-  const tile = (r) => div().id(`call-${r.address}`).w(ts).h(ts).relative().overflow_hidden().rounded(2 * U)
-    .border_2().border_color(ring[r.status] ?? ring.idle).cursor_pointer().tooltip(r.title)
-    .on_click(() => { if (r.pane) run("pane.focus", { pane: r.pane }); })
-    .child(headshot(r.address, ts, ts, U * 0.9))
-    .when(r.status === "idle", (el) => el.child(div().absolute().left(0).top(0).size_full().bg("#5a4a63").opacity(0.35)))
-    .when(r.status === "blocked", (el) => el.child(div().absolute().right(U).top(U).px(U).rounded(U).bg("#e8586f")
-      .text_size(9).font_bold().text_color("#ffffff").child("!").loop("opacity", { from: 0.4, to: 1, period: 600 })))
-    .when(r.status === "done", (el) => el.child(div().absolute().right(U).top(U).px(U).rounded(U).bg("#3f9a7a")
-      .text_size(9).font_bold().text_color("#ffffff").child("♡")))
-    .child(div().absolute().left(0).bottom(0).w_full().h(3 * U).bg("#00000066").px(U).flex().items_center()
-      .text_size(Math.max(7, 1.8 * U)).text_color("#ffffff").child(div().truncate().child(r.name)));
-  const machines = [...new Set(remotes.map((r) => r.machine))].join(", ");
-  return div().absolute().left(x).top(y).p(U).rounded(2.5 * U).bg("#5a4a63").flex().flex_col().gap(U)
-    .child(div().flex().items_center().gap(U).max_w(ts * 3 + 2 * U).text_size(Math.max(7, 1.8 * U)).font_bold()
-      .child(div().size(1.4 * U).flex_none().rounded_full().bg("#ff8a9a").loop("opacity", { from: 0.3, to: 1, period: 1200 }))
-      .child(div().truncate().text_color("#fffaf3").child(`${t("remote")} · ${machines}`)))
-    .child(div().flex().flex_wrap().gap(U).max_w(ts * 3 + 2 * U).children(remotes.slice(0, 6).map(tile)));
-}
+// Screen backdrop colour for a remote telepresence cart, by status.
+export const callBg = (st) => theme.callBg[st] ?? theme.callBg.idle;
 
 export function door(x, wallBottom, U, open) {
   return div().absolute().left(0).top(0).size_full().children([

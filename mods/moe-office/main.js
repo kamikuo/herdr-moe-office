@@ -33,6 +33,8 @@ const PARTY_FINISHES = 3, PARTY_WINDOW = 5 * 60 * 1000, PARTY_LENGTH = 8 * 60 * 
 const GRAD_BOW = 2500;
 const COUCH_SEATS = 3;
 const MIN_DESKS = 3;
+const MIN_CART_SCALE = 0.72; // smallest scale before the remote zone paginates
+const CART_BACK_LIFT = 9.5; // back-row cart lift in cart units (clears front faces while staying under the team board)
 const TICK = 110; // ms between redraws at most; sooner while she plays faster frames (frameTick)
 const TERM_LINE = 500, TERM_FRESH = 130; // the working screen: ms per line; how long a new line stays empty (over one redraw)
 const RESIZE_SETTLE = 250; // ms the size must hold still before the office redraws at it
@@ -69,6 +71,8 @@ export default class Office extends View {
     this.scene = props?.scene; // the layout's scene: "pastel" (default) or "jirai"
     this.size = { width: 1400, height: 220 };
     this.desk = {}; // address -> desk index, kept while the agent lives
+    this.remoteSeat = {}; // remote address -> cart slot index, kept while the agent lives
+    this.remotePage = 0; // page index when remote carts paginate on narrow screens
     this.at = {}; // walker -> { spot, x, y, fromX, until, dur, face }
     this.seen = {}; // address -> last status
     this.idleSince = {};
@@ -111,6 +115,27 @@ export default class Office extends View {
       let i = 0;
       while (taken.has(i)) i++;
       this.desk[a.address] = i;
+      taken.add(i);
+    }
+  }
+
+  // Remote agents park their tablet carts in the remote zone: lowest free slot first,
+  // compacting smoothly when one disconnects.
+  seatRemotes(list) {
+    const live = new Set(list.map((a) => a.address));
+    let gone = false;
+    for (const k of Object.keys(this.remoteSeat)) {
+      if (live.has(k)) continue;
+      delete this.remoteSeat[k]; delete this.idleSince[k]; delete this.blockedSince[k]; delete this.seen[k];
+      gone = true;
+    }
+    if (gone) Object.entries(this.remoteSeat).sort((a, b) => a[1] - b[1]).forEach(([k], i) => { this.remoteSeat[k] = i; });
+    const taken = new Set(Object.values(this.remoteSeat));
+    for (const a of list) {
+      if (a.address in this.remoteSeat) continue;
+      let i = 0;
+      while (taken.has(i)) i++;
+      this.remoteSeat[a.address] = i;
       taken.add(i);
     }
   }
@@ -166,47 +191,127 @@ export default class Office extends View {
 
   // Where everything goes, in px. U: px per scene unit, from the view's height.
   // Left to right: a plant and the door in the left corner, the lounge (couch, water cooler,
-  // counter), the desks, and a bookshelf in the right corner. Visitors coming in meet the couch
-  // first. The plant, the door and the bookshelf stay in the corners; the room in between is
-  // shared out: the lounge's gaps widen a little (up to 6 units each), the desks spread a
-  // little (up to 6 units more apart), and the rest goes evenly on both sides of the desks, so
-  // the desks sit in the middle. So resizing stretches everything smoothly.
-  geometry(W, H, deskCount) {
+  // counter), the desks, the remote zone (tablet carts, when remote agents are connected),
+  // and a bookshelf in the right corner. Visitors coming in meet the couch first. The plant,
+  // the door and the bookshelf stay in the corners; the room in between is shared out so
+  // resizing stretches everything smoothly.
+  geometry(W, H, deskCount, remoteCount = 0) {
     const U = Math.max(2, Math.min(6, H / 68));
     const floorY = H - Math.max(26, 7 * U);
     const wallBottom = floorY - 14 * U;
     const slot = S.SLOT * U;
+    const baseCartSlot = S.CART_SLOT * U;
     const w = (id) => S.artW(id, U);
     const plantL = 3 * U;
     const doorX = plantL + w("plant") + 2 * U;
     const shelfW = w("bookshelf");
     const shelfX0 = W - 3 * U - shelfW;
-    const loungeStart = doorX + w("door") + 5 * U; // the couch, with no extra room
-    const loungeW = w("couch") + 6 * U + w("cooler") + 6 * U + w("counter");
-    const room = shelfX0 - 4 * U - (loungeStart + loungeW + 8 * U); // for the desks and any extra
+    const hasRemotes = remoteCount > 0;
+    const fullZoneGap = hasRemotes && deskCount > 0 ? 6 * U : 0;
+    const looseLoungeStart = doorX + w("door") + 5 * U;
+    const looseLoungeW = w("couch") + 6 * U + w("cooler") + 6 * U + w("counter");
+    const looseRoom = shelfX0 - 4 * U - (looseLoungeStart + looseLoungeW + 8 * U);
+    const tight = hasRemotes && (deskCount * slot + fullZoneGap + remoteCount * baseCartSlot > looseRoom);
+    const gDoor = (tight ? 3 : 5) * U;
+    const gLounge = (tight ? 3.5 : 6) * U;
+    const gCounter = (tight ? 4.5 : 8) * U;
+    const gShelf = (tight ? 3 : 4) * U;
+    const loungeStart = doorX + w("door") + gDoor;
+    const loungeW = w("couch") + gLounge + w("cooler") + gLounge + w("counter");
+    const room = Math.max(0, shelfX0 - gShelf - (loungeStart + loungeW + gCounter));
+    const zoneGap = hasRemotes && deskCount > 0 ? (tight ? 5 : 7) * U : 0;
+
+    let deskRoom = room;
+    if (hasRemotes && deskCount > 0) {
+      const wantedRemote = remoteCount * baseCartSlot;
+      const minRemote = Math.min(wantedRemote, Math.max(baseCartSlot, room * 0.48));
+      deskRoom = Math.max(slot, room - zoneGap - minRemote);
+    }
     // As many desks in the front row as fit; the rest go in a second row behind.
-    const FRONT_ROW = Math.max(3, Math.floor(room / slot));
+    const FRONT_ROW = deskCount ? Math.max(hasRemotes ? 1 : 3, Math.floor(deskRoom / slot)) : 0;
     const front = Math.min(deskCount, FRONT_ROW);
     const back = Math.max(0, deskCount - FRONT_ROW);
     const cols = Math.max(front, back);
     const groupW = (pitch) => Math.max(front ? (front - 1) * pitch + slot : 0, back ? (back - 1) * pitch + pitch / 2 + slot : 0);
-    let extra = Math.max(0, room - groupW(slot));
-    const lounge = Math.min(extra * 0.06, 6 * U); // added to each of the lounge's three gaps
+    const minDesksW = groupW(slot);
+
+    // Remote zone: 1 row when everyone fits at full size, otherwise 2 staggered rows (front +
+    // back) balanced evenly so nothing overflows off-screen. Scales gently down to MIN_CART_SCALE
+    // and paginates beyond that.
+    const availRemote = hasRemotes ? Math.max(baseCartSlot * MIN_CART_SCALE, room - minDesksW - zoneGap) : 0;
+    const slotsFor = (n, twoRows) => {
+      if (n <= 0) return 0;
+      if (!twoRows) return n;
+      const f = Math.ceil(n / 2), b = Math.floor(n / 2);
+      return b === f ? f + 0.5 : f;
+    };
+    let cartScale = 1, remotePerPage = remoteCount, remotePaged = false, remoteTwoRows = false;
+    if (hasRemotes) {
+      if (remoteCount * baseCartSlot <= availRemote) {
+        remoteTwoRows = false;
+      } else {
+        remoteTwoRows = remoteCount >= 2;
+        const fitAll = availRemote / (slotsFor(remoteCount, remoteTwoRows) * baseCartSlot);
+        if (fitAll >= MIN_CART_SCALE) {
+          cartScale = Math.min(1, fitAll);
+        } else {
+          remotePaged = true;
+          const navRoom = Math.max(baseCartSlot * MIN_CART_SCALE, availRemote - 8 * U);
+          let n = 1;
+          while (slotsFor(n + 1, true) * baseCartSlot * MIN_CART_SCALE <= navRoom) n++;
+          remotePerPage = Math.max(1, n);
+          remoteTwoRows = remotePerPage >= 2;
+          cartScale = Math.min(1, navRoom / (slotsFor(remotePerPage, remoteTwoRows) * baseCartSlot));
+        }
+      }
+    }
+    const cartU = U * cartScale;
+    const cartSlot = S.CART_SLOT * cartU;
+    const visibleRemotes = Math.min(remoteCount, remotePerPage);
+    const remoteFront = remoteTwoRows ? Math.ceil(visibleRemotes / 2) : visibleRemotes;
+    const remoteBack = visibleRemotes - remoteFront;
+    const remoteSlots = slotsFor(visibleRemotes, remoteTwoRows);
+    const minRemoteW = remoteSlots * cartSlot + (remotePaged ? 8 * U : 0);
+
+    let extra = Math.max(0, room - minDesksW - zoneGap - minRemoteW);
+    const lounge = Math.min(extra * 0.06, 6 * U);
     extra -= 3 * lounge;
-    const spread = cols > 1 ? Math.min((extra * 0.5) / (cols - 1), 6 * U) : 0; // added between desks
+    const spread = cols > 1 ? Math.min((extra * 0.45) / (cols - 1), 6 * U) : 0;
     const pitch = slot + spread;
-    extra = Math.max(0, room - 3 * lounge - groupW(pitch));
-    const couchX = loungeStart + lounge;
-    const coolerX = couchX + w("couch") + 6 * U + lounge;
-    const zoneX = coolerX + w("cooler") + 6 * U + lounge; // the counter
-    const x0 = zoneX + w("counter") + 8 * U + extra / 2;
     const desksW = groupW(pitch);
+    extra = Math.max(0, room - 3 * lounge - desksW - zoneGap - minRemoteW);
+    const rCols = Math.max(remoteFront, remoteBack);
+    const cartSpread = !remotePaged && rCols > 1 && cartScale >= 0.99
+      ? Math.min((extra * 0.4) / (rCols - 1), 4 * U) : 0;
+    const cartPitch = cartSlot + cartSpread;
+    const remoteW = !visibleRemotes ? 0 : Math.max(
+      remoteFront ? (remoteFront - 1) * cartPitch + cartSlot : 0,
+      remoteBack ? (remoteBack - 1) * cartPitch + cartPitch / 2 + cartSlot : 0,
+    );
+    const remoteBlockW = remoteW + (remotePaged ? 8 * U : 0);
+    extra = Math.max(0, room - 3 * lounge - desksW - zoneGap - remoteBlockW);
+
+    const couchX = loungeStart + lounge;
+    const coolerX = couchX + w("couch") + gLounge + lounge;
+    const zoneX = coolerX + w("cooler") + gLounge + lounge; // the counter
+    const x0 = zoneX + w("counter") + gCounter + extra / 2;
+    const remoteBlockX0 = x0 + desksW + zoneGap;
+    const remoteX0 = remoteBlockX0 + (remotePaged ? 4 * U : 0);
     const deskPos = (i) => i < FRONT_ROW
       ? { x: x0 + i * pitch, y: floorY, back: false }
       : { x: x0 + (i - FRONT_ROW) * pitch + pitch / 2, y: floorY - 10 * U, back: true };
+    const cartPos = (i, pageCount = visibleRemotes) => {
+      const f = remoteTwoRows ? Math.ceil(pageCount / 2) : pageCount;
+      return i < f
+        ? { x: remoteX0 + i * cartPitch, y: floorY, back: false }
+        : { x: remoteX0 + (i - f) * cartPitch + cartPitch / 2, y: floorY - CART_BACK_LIFT * cartU, back: true };
+    };
+    const rightEnd = hasRemotes ? remoteBlockX0 + remoteBlockW : x0 + desksW;
     return {
-      U, floorY, wallBottom, slot, pitch, cols: front, x0, desksW, deskPos, zoneX, coolerX, couchX, doorX, plantL,
-      shelfX: Math.max(shelfX0, x0 + desksW + 4 * U),
+      U, cartU, cartScale, floorY, wallBottom, slot, pitch, cols: front, x0, desksW, deskPos,
+      remoteX0, remoteW, remoteBlockX0, remoteBlockW, remotePerPage, remotePaged, remoteBack: remoteBack > 0, cartPos,
+      zoneX, coolerX, couchX, doorX, plantL,
+      shelfX: Math.max(shelfX0, rightEnd + gShelf),
       door: { x: doorX + 0.5 * U, y: wallBottom + 2 * U },
     };
   }
@@ -257,12 +362,13 @@ export default class Office extends View {
     if (this.pressed("partyEnd")) this.party = null;
     setAgentOrder(list.map((a) => a.address));
 
-    const deskCount = Math.max(MIN_DESKS, here.length, ...Object.values(this.desk).map((i) => i + 1));
-    const g = (this.g = this.geometry(W, H, deskCount));
+    const deskCount = Math.max(callers.length ? 0 : MIN_DESKS, here.length, ...Object.values(this.desk).map((i) => i + 1));
+    const g = (this.g = this.geometry(W, H, deskCount, callers.length));
     const U = g.U;
     this.seat(here, g.door, cx);
-    this.track(here, now, cx);
-    for (const f of fakes) {
+    this.seatRemotes(callers);
+    this.track([...here, ...callers], now, cx);
+    for (const f of allFakes) {
       if (f.status === "idle") this.idleSince[f.address] = f.action === "sleep" ? 0 : now;
       else delete this.idleSince[f.address];
       if (f.status === "blocked") this.blockedSince[f.address] = f.action === "alarm" ? 0 : now;
@@ -270,6 +376,12 @@ export default class Office extends View {
     }
     const byDesk = {};
     for (const a of here) byDesk[this.desk[a.address]] = a;
+    const orderedRemotes = [...callers].sort((a, b) => this.remoteSeat[a.address] - this.remoteSeat[b.address]);
+    const remotePages = Math.max(1, Math.ceil(orderedRemotes.length / Math.max(1, g.remotePerPage)));
+    this.remotePage = Math.max(0, Math.min(this.remotePage, remotePages - 1));
+    const pageStart = this.remotePage * g.remotePerPage;
+    const pageSlice = orderedRemotes.slice(pageStart, pageStart + g.remotePerPage);
+    const byCart = pageSlice.map((a, idx) => ({ a, pos: g.cartPos(idx, pageSlice.length) }));
     const tabs = {};
     for (const s of spaces()) for (const t of s.tabs ?? []) tabs[t.id] = t;
     const branches = {};
@@ -313,7 +425,8 @@ export default class Office extends View {
     this.away = here.filter((a) => place[a.address].spot !== "desk").map((a) => this.desk[a.address]);
     if (this.cat.goal === "sleep" && !this.away.includes(this.cat.desk)) this.wanderCat();
 
-    const alarmed = here.filter((a) => a.status === "blocked" && now - (this.blockedSince[a.address] ?? now) > ALARM_AFTER);
+    const alarmed = [...here, ...callers].filter((a) => a.status === "blocked" && now - (this.blockedSince[a.address] ?? now) > ALARM_AFTER);
+    const remoteNapping = new Set(callers.filter((a) => a.status === "idle" && ((a.debug && a.action === "sleep") || now - (this.idleSince[a.address] ?? now) >= NAP_AFTER)).map((a) => a.address));
     const people = here.map((a) => {
       const p = place[a.address];
       const at = this.walk(a.address, p.spot, p.x, p.y, WALK_SPEED, cx, this.started ? g.door : null);
@@ -329,9 +442,18 @@ export default class Office extends View {
         el: this.deskAt(i, pos, g, a, Boolean(a) && alarmed.includes(a)) };
     });
     const deskRow = (back) => desks.filter((d) => d.back === back);
+    const carts = byCart.map(({ a, pos }) => ({
+      back: pos.back,
+      el: this.cartAt(pos, g, a, alarmed.includes(a), remoteNapping.has(a.address)),
+    }));
+    const cartRow = (back) => carts.filter((c) => c.back === back).map((c) => c.el);
 
     const hour = this.debug.hour ?? this.now.getHours(); // the debug panel can force the time of day
-    const hovered = here.find((a) => a.address === this.hovered);
+    const hovered = here.find((a) => a.address === this.hovered) ?? callers.find((a) => a.address === this.hovered);
+    const hoveredAt = hovered ? (this.at[hovered.address] ?? (() => {
+      const entry = byCart.find((c) => c.a.address === hovered.address);
+      return entry ? { x: entry.pos.x + 2 * g.cartU, y: entry.pos.y - (27 - S.CART.h) * g.cartU } : null;
+    })()) : null;
     this.started = true;
 
     return div().id("office").size_full().relative().overflow_hidden().bg(S.FLOOR)
@@ -358,42 +480,43 @@ export default class Office extends View {
       .children([
         ...warmup(), // under the room: loads every frame before she needs it
         ...S.room(W, H, g.wallBottom, U),
-        ...this.wall(W, g, sky(hour), list, callers, all, now),
+        ...this.wall(W, g, sky(hour), list, all, now),
         S.art("rug", g.couchX - 2 * U, g.floorY + 2 * U, U),
-        ...deskRow(true).map((d) => d.chair), ...row(true, true), ...deskRow(true).map((d) => d.el), ...row(true, false),
+        ...(callers.length ? [S.remoteMat(
+          g.remoteBlockX0 - 1.2 * U,
+          g.floorY - (g.remoteBack ? CART_BACK_LIFT * g.cartU + 1.4 * U : 1.8 * U),
+          g.remoteBlockW + 2.4 * U,
+          (g.remoteBack ? CART_BACK_LIFT * g.cartU + 2.1 * U : 2.5 * U), U,
+        )] : []),
+        ...deskRow(true).map((d) => d.chair), ...row(true, true), ...deskRow(true).map((d) => d.el), ...cartRow(true), ...row(true, false),
         ...this.props(g, pizzaHere),
         ...deskRow(false).map((d) => d.chair), ...row(false, true), ...deskRow(false).map((d) => d.el),
+        ...cartRow(false),
+        ...(g.remotePaged ? this.remoteNav(g, remotePages) : []),
         ...here.flatMap((a) => this.interns(a, descendants(all, a.address), g)),
         ...this.graduates(g, now, cx),
         ...row(false, false),
         ...this.leavers(g, now),
         ...(party ? [this.courier(party, counter, courierTrip, g, now, cx)] : []),
         this.kitty(g, cx),
-        ...(lightsDown(hour) ? this.night(W, H, g, byDesk, deskCount, alarmed) : []),
+        ...(lightsDown(hour) ? this.night(W, H, g, byDesk, deskCount, byCart, alarmed, remoteNapping) : []),
         ...(this.waterTime(now) ? [this.water(g)] : []),
-        ...(hovered && this.at[hovered.address] ? [this.thought(hovered, this.at[hovered.address], g, branches[hovered.pane])] : []),
-        ...(here.length ? [] : [this.sign(W, g)]),
+        ...(hovered && hoveredAt ? [this.thought(hovered, hoveredAt, g, branches[hovered.pane], W)] : []),
+        ...(here.length || callers.length ? [] : [this.sign(W, g)]),
         ...Debug.panel(this.debug, W, H, this.scene, Boolean(this.party)),
       ]);
   }
 
-  // Along the wall, clear of the door and the kitchen: a window every third spot, the clock
-  // halfway between the first two, and the remote call (when there is one) after the second.
-  wall(W, g, sk, list, callers, all, now) {
-    const { U, wallBottom, zoneX } = g;
+  // Along the wall, from the door to the bookshelf, evenly spaced: a window, the calendar,
+  // the clock, a window, the team board, then more windows while the gaps stay at least
+  // WALL_GAP wide.
+  wall(W, g, sk, list, all, now) {
+    const { U, wallBottom } = g;
     const top = 8 * U;
     const els = [];
-    const remotes = callers.map((a) => ({
-      address: a.address, pane: a.debug ? null : a.pane, machine: a.debug ? "debug" : a.address.split("/")[0],
-      name: a.space_name, status: a.status, title: a.title || a.tab_name || a.space_name,
-    }));
-    // Along the wall, from the door to the bookshelf, evenly spaced: a window, the calendar,
-    // the clock, a window, the board, the video call (when there are remote agents), then more
-    // windows while the gaps stay at least WALL_GAP wide.
     const cU = U * 0.8; // the clock and calendar are a little smaller than the rest, side by side at one height
     const clockY = top + (S.ART.window.h * U - S.ART.clock.h * cU) / 2 - 3 * U;
     const winW = S.artW("window", U), boardW = 44 * U;
-    const calls = Math.min(3, remotes.length);
     const real = list.filter((a) => !a.debug);
     const count = (st) => real.filter((a) => a.status === st).length;
     const napping = real.filter((a) => this.at[a.address]?.spot === "couch").length;
@@ -403,7 +526,7 @@ export default class Office extends View {
       { w: S.artW("calendar", cU), draw: (x) => S.calendar(x, clockY, cU, this.now, t("months")[this.now.getMonth()], t("weekdays")[this.now.getDay()]) },
       { w: S.artW("clock", cU), draw: (x) => S.clock(x, clockY, cU, this.now) },
       { w: winW, window: true },
-      { w: boardW, draw: (x) => S.board(x, top + 6 * U, U, [
+      { w: boardW, draw: (x) => S.board(x, top + 0.5 * U, U, [
         [STATUS.working, t("board.working"), count("working")],
         [STATUS.done, t("board.done"), count("done")],
         [STATUS.blocked, t("board.blocked"), count("blocked")],
@@ -412,7 +535,6 @@ export default class Office extends View {
         ["#79c9ad", t("board.interns"), interns, interns > 0],
         ["#f28daa", t("board.pizza"), "🍰", Boolean(this.party)],
       ]) },
-      ...(calls ? [{ w: calls * 13 * U + (calls - 1) * U + 2 * U, draw: (x) => S.videoWall(x, top, U, remotes) }] : []),
     ];
     const from = g.doorX + S.artW("door", U) + 4 * U, to = g.shelfX - 4 * U;
     const gapOf = (list) => (to - from - list.reduce((n, it) => n + it.w, 0)) / (list.length + 1);
@@ -433,7 +555,7 @@ export default class Office extends View {
       const starts = [from, ...items.map((it) => it.x + it.w)];
       const picks = [...new Set([0, Math.round((starts.length - 1) / 2), starts.length - 1])];
       picks.map((i) => starts[i]).forEach((x0, i) => {
-        const y = top + (i === 1 ? 14 : 20) * U; // above the girls' heads
+        const y = top + (i === 1 ? 14 : 16) * U; // above the girls' heads and back-row carts
         this.catShelves.push({ x: x0 + (gap - shelfW) / 2, y: y + 0.6 * U });
         els.push(S.art("catshelf", x0 + (gap - shelfW) / 2, y + S.ART.catshelf.h * U, U));
       });
@@ -549,11 +671,94 @@ export default class Office extends View {
     return div().size(12).flex_none().rounded(3).bg(c.startsWith("#") ? c : MARK[c] ?? "#22a99a");
   }
 
+  // A remote coworker's telepresence tablet cart, parked in the remote zone (1 or 2 staggered rows).
+  cartAt(pos, g, a, alarmed, napping) {
+    const cU = g.cartU;
+    const H = S.CART.h * cU;
+    const [sx, sy, sw, sh] = S.CART.screen;
+    const machine = a.debug ? "debug" : a.address.split("/")[0];
+    const st = a.status;
+    let bubble = null;
+    if (pos.back) {
+      // On back-row carts, tuck status bubbles beside the right ear so they clear the nameplate above.
+      const bx = (S.CART_SLOT - 4.5) * cU;
+      if (alarmed) bubble = this.bubble(-1.2 * cU, "#e8586f", cU, S.CART_SLOT).left(bx - 4 * cU).h(20).px(7).text_size(12).child(`😭 ${t("help")}`).loop("opacity", { from: 0.6, to: 1, period: 400 });
+      else if (st === "blocked") bubble = this.bubble(-0.6 * cU, "#e8586f", cU, S.CART_SLOT).left(bx).child("!").loop("opacity", { from: 0.5, to: 1, period: 700 });
+      else if (st === "done") bubble = this.bubble(-0.6 * cU, "#f06b97", cU, S.CART_SLOT).left(bx).child("♡");
+      else if (napping) bubble = this.bubble(-0.6 * cU, "#a993dc", cU, S.CART_SLOT).left(bx).frames(["z", "zZ", "zZz", "zZ"], 900);
+    } else {
+      if (alarmed) bubble = this.bubble(-4.2 * cU, "#e8586f", cU, S.CART_SLOT).h(22).px(9).text_size(14).child(`😭 ${t("help")}`).loop("opacity", { from: 0.6, to: 1, period: 400 });
+      else if (st === "blocked") bubble = this.bubble(-2.6 * cU, "#e8586f", cU, S.CART_SLOT).child("!").loop("opacity", { from: 0.5, to: 1, period: 700 });
+      else if (st === "done") bubble = this.bubble(-2.6 * cU, "#f06b97", cU, S.CART_SLOT).child("♡");
+      else if (napping) bubble = this.bubble(-2.6 * cU, "#a993dc", cU, S.CART_SLOT).frames(["z", "zZ", "zZz", "zZ"], 900);
+    }
+    return div().id(`cart-${a.address}`).absolute().left(pos.x).top(pos.y - H).w(S.CART_SLOT * cU).h(H + 28)
+      .transition("left", { duration: 260, easing: "ease-out" })
+      .transition("top", { duration: 260, easing: "ease-out" })
+      .when(!a.debug, (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: a.pane })))
+      .on_hover((h, cx) => {
+        if (h) this.hovered = a.address;
+        else if (this.hovered === a.address) this.hovered = null;
+        cx.notify();
+      })
+      .children([
+        this.cartScreen(a, cU, alarmed, napping).absolute().left(sx * cU).top(sy * cU).w(sw * cU).h(sh * cU),
+        S.art("cart", S.CART.x * cU, H, cU),
+        // Front-row carts clip the machine badge on their pole (back-row poles sit behind the front row).
+        ...(!pos.back ? [div().absolute().left(0.5 * cU).top(17.7 * cU).w((S.CART_SLOT - 1) * cU).flex().justify_center()
+          .child(div().max_w((S.CART_SLOT - 1) * cU).h(12).px(4).gap(3).rounded(6).flex().items_center()
+            .bg("#5a4a63dd").text_size(8).font_bold().text_color("#fffaf3")
+            .child(div().size(4).flex_none().rounded_full().bg(STATUS[st] ?? STATUS.idle)
+              .loop("opacity", { from: 0.35, to: 1, period: 1200 }))
+            .child(div().truncate().child(machine)))] : []),
+        div().absolute().left(0).top(pos.back ? -3.4 * cU : H + 5).w(S.CART_SLOT * cU).flex().justify_center()
+          .child(this.plate(a, cU, alarmed, S.CART_SLOT - 1)),
+        ...(bubble ? [bubble] : []),
+      ]);
+  }
+
+  // Page arrows for the remote zone when too many carts are connected to fit at once.
+  remoteNav(g, pages) {
+    const U = g.U;
+    const top = g.floorY - 14 * g.cartU;
+    const btn = (id, x, label, disabled, delta) => div().id(id).absolute().left(x).top(top).w(3.2 * U).h(6 * U).rounded(1.2 * U)
+      .flex().items_center().justify_center().bg("#5a4a63cc").text_size(10).font_bold().text_color("#fffaf3")
+      .opacity(disabled ? 0.3 : 0.9)
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(1))
+        .on_click((_e, cx) => { this.remotePage = Math.max(0, Math.min(pages - 1, this.remotePage + delta)); cx.notify(); }))
+      .child(label);
+    return [
+      btn("remote-prev", g.remoteBlockX0, "◀", this.remotePage <= 0, -1),
+      btn("remote-next", g.remoteBlockX0 + g.remoteBlockW - 3.2 * U, "▶", this.remotePage >= pages - 1, 1),
+      div().absolute().left(g.remoteBlockX0 + g.remoteBlockW - 3.8 * U).top(top + 6.8 * U).w(4.4 * U)
+        .flex().justify_center().text_size(8).font_bold().text_color("#fffaf3").opacity(0.75)
+        .child(`${this.remotePage + 1}/${pages}`),
+    ];
+  }
+
+  // The live video feed inside a remote tablet cart, showing her animated upper body.
+  cartScreen(a, cU, alarmed, napping) {
+    const [, , sw] = S.CART.screen;
+    const st = a.status;
+    const anim = st === "working" ? "typing" : st === "blocked" ? "blocked" : st === "done" ? "cheer" : napping ? "sleep" : "idle";
+    const p = Math.max(1.5, Math.round(cU * 0.82 * 4) / 4);
+    return div().overflow_hidden().rounded(cU * 0.6).bg(S.callBg(st))
+      .border_2().border_color(STATUS[st] ?? STATUS.idle)
+      .child(div().absolute().left((sw * cU - PERSON * p) / 2).top(-1.2 * cU).w(PERSON * p).h(BOX * p)
+        .when(alarmed, (el) => el.loop("top", { from: -1.2 * cU, to: -2.0 * cU, period: 420 }))
+        .child(dollSprite(a.address, anim, 1, p, hash(a.address), 8)))
+      .when(st === "idle", (el) => el.child(div().absolute().left(0).top(0).size_full().bg("#5a4a63").opacity(0.14)))
+      .when(alarmed, (el) => el.child(div().absolute().left(0).top(0).size_full().bg("#ff6b88").loop("opacity", { from: 0.12, to: 0.45, period: 500 })))
+      .when(st === "done", (el) => el.children([[1.0, 0.8, "♡"], [12.4, 0.8, "✦"], [12.2, 9.4, "♡"]].map(([hx, hy, c], k) =>
+        div().absolute().left(hx * cU).top(hy * cU).text_size(Math.max(7, 1.8 * cU)).text_color("#f06b97").child(c)
+          .loop("opacity", { from: 0.25, to: 1, period: 700 + k * 230 }))));
+  }
+
   // Her name tag, under the desk (over it in the back row). Flashes pink when she's been stuck
   // too long.
-  plate(a, U, alarmed) {
+  plate(a, U, alarmed, maxW = S.SLOT - 8) {
     const focused = a.focused;
-    return div().max_w((S.SLOT - 8) * U).h(16).px(5).gap(4).rounded(8).flex().items_center()
+    return div().max_w(maxW * U).h(16).px(5).gap(4).rounded(8).flex().items_center()
       .bg(focused ? "#fffaf3" : "#7a617855").text_size(10).text_color(focused ? "#7a6178" : "#fffaf3")
       .when(alarmed, (el) => el.bg("#ff6b88").loop("opacity", { from: 0.55, to: 1, period: 450 }))
       .when(!a.debug, (el) => el.child(this.spaceTile(a.space)))
@@ -691,15 +896,18 @@ export default class Office extends View {
   }
 
   // What they're working on, in a thought cloud over their head, with the git branch.
-  thought(a, at, g, branch) {
+  thought(a, at, g, branch, W) {
     const U = g.U;
     const text = (a.title || a.tab_name || a.program?.name || t("thinking")).replace(/\s+/g, " ").trim();
+    const machine = a.remote ? "debug" : remote(a.address) ? a.address.split("/")[0] : null;
+    const sub = [machine ? `📡 ${machine}` : null, branch ? `⎇ ${branch}` : null].filter(Boolean).join(" · ");
     const x = at.x + 8 * U;
     const y = at.y - 30 * U;
-    return div().absolute().left(Math.max(4, x - 20)).top(Math.max(2, y - 44))
+    const left = Math.max(4, Math.min(W - 268, x - 20));
+    return div().absolute().left(left).top(Math.max(2, y - 44))
       .child(div().max_w(260).px(8).py(4).rounded(12).bg("#ffffff").border_1().border_color(S.INK)
         .text_size(10).text_color(S.INK).child(div().truncate().child(`💭 ${text}`))
-        .when(Boolean(branch), (el) => el.child(div().truncate().text_size(9).opacity(0.75).child(`⎇ ${branch}`))))
+        .when(Boolean(sub), (el) => el.child(div().truncate().text_size(9).opacity(0.75).child(sub))))
       .child(div().absolute().left(16).top(26).size(7).rounded_full().bg("#ffffff").border_1().border_color(S.INK))
       .child(div().absolute().left(22).top(35).size(4).rounded_full().bg("#ffffff").border_1().border_color(S.INK));
   }
@@ -743,7 +951,7 @@ export default class Office extends View {
   }
 
   // After dark: the room dims and busy screens glow.
-  night(W, H, g, byDesk, deskCount, alarmed) {
+  night(W, H, g, byDesk, deskCount, byCart, alarmed, remoteNapping) {
     const U = g.U;
     const els = [div().absolute().left(0).top(0).w(W).h(H).bg("#2a2350").opacity(0.42 * S.nightDim())]; // less in a dark scene
     const [sx, sy, sw, sh] = S.DESK.screen;
@@ -758,11 +966,21 @@ export default class Office extends View {
         els.push(this.screen(a.status, false, U, `n${i}`, alarmed.includes(a)).absolute().left(pos.x + sx * U).top(top).w(sw * U).h(sh * U));
       }
     }
+    const cU = g.cartU;
+    const [rx, ry, rw, rh] = S.CART.screen;
+    for (const { a, pos } of byCart) {
+      if (a.status === "idle") continue;
+      const top = pos.y - S.CART.h * cU + ry * cU;
+      els.push(div().absolute().left(pos.x + (rx - 2) * cU).top(top - 2 * cU).w((rw + 4) * cU).h((rh + 4) * cU).rounded(4 * cU)
+        .bg(STATUS[a.status] ?? STATUS.idle).opacity(0.2));
+      els.push(this.cartScreen(a, cU, alarmed.includes(a), remoteNapping.has(a.address))
+        .absolute().left(pos.x + rx * cU).top(top).w(rw * cU).h(rh * cU));
+    }
     return els;
   }
 
-  bubble(top, color, U = 3) {
-    return div().absolute().left((PERSON * U) / 2 - 4).top(top).px(6).h(16).flex().items_center().rounded(8)
+  bubble(top, color, U = 3, boxW = PERSON) {
+    return div().absolute().left((boxW * U) / 2 - 4).top(top).px(6).h(16).flex().items_center().rounded(8)
       .bg("#fffaf3").border_1().border_color(S.INK).text_size(10).font_bold().text_color(color).whitespace_nowrap();
   }
 }

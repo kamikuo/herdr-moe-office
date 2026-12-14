@@ -185,6 +185,28 @@ write("monitor", 14, 13, "".join([
     bow(12.6, 1.6, 2.4, PINK2) if J else "",
 ]))
 
+# cart: 18 x 24, a cat-ear telepresence tablet cart on wheels for remote coworkers.
+# Shorter than a desk monitor (25.6) so it stays cleanly below the windows and team board.
+# Screen hole at (1.6, 3.2) 14.8 x 12.6.
+CART_SCREEN = (1.6, 3.2, 14.8, 12.6)
+write("cart", 18, 24, "".join([
+    # stand pole, collar, base and caster wheels
+    rect(8.0, 17.8, 2.0, 3.8, CREAM2 if not G else LAV2, 0.35),
+    rect(7.0, 17.0, 4.0, 1.0, SCREEN_C2, 0.35),
+    rect(3.4, 21.4, 11.2, 1.3, PINK2 if not G else LAV, 0.65),
+    circ(4.6, 23.1, 0.65, LAV2), circ(9.0, 23.1, 0.65, LAV2), circ(13.4, 23.1, 0.65, LAV2),
+    # cat ears on top of the tablet
+    f'<path d="M2.6 2.4 L3.9 0.2 L6.2 2.0 Z" {s(SCREEN_C)}/>', f'<path d="M15.4 2.4 L14.1 0.2 L11.8 2.0 Z" {s(SCREEN_C)}/>',
+    f'<path d="M3.4 1.9 L4.1 0.9 L5.2 1.9 Z" fill="{PINK2}"/>', f'<path d="M14.6 1.9 L13.9 0.9 L12.8 1.9 Z" fill="{PINK2}"/>',
+    lace(2.0, 17.2, 14.0, 0.42) if J else "",
+    # tablet bezel with screen cutout
+    f'<path d="M2.0 2.0 h14.0 a1.4 1.4 0 0 1 1.4 1.4 v12.4 a1.4 1.4 0 0 1 -1.4 1.4 h-14.0 a1.4 1.4 0 0 1 -1.4 -1.4 v-12.4 a1.4 1.4 0 0 1 1.4 -1.4 Z '
+    f'M1.6 3.2 v12.6 h14.8 v-12.6 Z" fill-rule="evenodd" {s(SCREEN_C)}/>',
+    circ(9.0, 2.6, 0.3, PINK2, False),
+    heart(9.0, 16.5, 0.42, PINK2, False),
+    bow(15.8, 2.4, 2.8, PINK2) if J else "",
+]))
+
 # chair: 12 x 20, behind the seated doll, at slot x 2. Seat top at height 7.
 write("chair", 12, 20, "".join([
     f'<path d="M1.4 3.2 L1.6 1 L3 2.4 Z" {s(PINK2)}/>', f'<path d="M4.6 2.4 L5.8 1 L5.9 3.2 Z" {s(PINK2)}/>',
